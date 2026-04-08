@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>대신고 급식 알리미</title>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-auth.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
+    <style>
+        :root { --primary: #0066ff; --bg: #f0f2f5; --danger: #ff4d4d; --gray: #999999; }
+        body { font-family: 'Pretendard', sans-serif; background: var(--bg); margin: 0; display: flex; justify-content: center; padding: 20px; transition: 0.3s; }
+        
+        .card { width: 100%; max-width: 400px; background: white; padding: 25px; border-radius: 20px; box-shadow: 0 10px 25px rgba(0,0,0,0.1); }
+        
+        /* 가로 모드(와이드) 스타일 */
+        body.wide-mode { padding: 10px; }
+        body.wide-mode .card { max-width: 95%; }
+        body.wide-mode #status-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 15px; }
+        body.wide-mode .class-item { border: 1px solid #eee; border-radius: 12px; margin-bottom: 0; }
+
+        h2, h3 { text-align: center; color: #333; margin-top: 10px; }
+        .date-display { text-align: center; font-size: 14px; color: #666; margin-bottom: 20px; }
+        
+        /* 진행 바 */
+        .progress-container { width: 100%; background: #eee; height: 8px; border-radius: 4px; margin-bottom: 20px; overflow: hidden; }
+        #progress-bar { width: 0%; height: 100%; background: var(--primary); transition: 0.5s; }
+
+        input, select, button { width: 100%; padding: 12px; margin: 8px 0; border-radius: 12px; border: 1px solid #ddd; font-size: 16px; box-sizing: border-box; }
+        button { background: var(--primary); color: white; border: none; font-weight: bold; cursor: pointer; }
+        button:disabled { background: #ccc; cursor: not-allowed; }
+        .hidden { display: none; }
+
+        /* 반 리스트 아이템 스타일 */
+        .class-item { display: flex; justify-content: space-between; padding: 15px; border-bottom: 1px solid #eee; font-weight: 500; background: #fff; border-radius: 10px; margin-bottom: 5px; }
+        
+        /* 출발 완료 시 색상 변경 (연회색 배경) */
+        .departed-item { background: #f2f2f2 !important; color: var(--gray); }
+        .departed-text { color: var(--gray); font-weight: normal; }
+
+        /* 내 반 강조 */
+        .my-class { border: 2px solid var(--primary) !important; color: var(--primary); font-weight: bold; background: #eef5ff; }
+        
+        .btn-group { display: flex; gap: 10px; margin-top: 20px; }
+        .mode-btn { background: #555; width: auto; padding: 5px 15px; font-size: 13px; margin: 0; }
+    </style>
+</head>
+<body>
+
+    <div class="card">
+        <div id="auth-section">
+            <h2>대신고 로그인</h2>
+            <input type="text" id="username" placeholder="학번 (예: 10401)">
+            <input type="password" id="password" placeholder="비밀번호 (6자 이상)">
+            <select id="userClass">
+                <option value="">-- 내 반 선택 --</option>
+                <script>for(let i=1; i<=10; i++) document.write(`<option value="${i}">${i}반</option>`);</script>
+            </select>
+            <button onclick="handleAuth('login')">로그인</button>
+            <button onclick="handleAuth('signup')" style="background: #555;">회원가입</button>
+        </div>
+
+        <div id="main-app" class="hidden">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                <button class="mode-btn" id="toggleViewBtn" onclick="toggleLayout()">가로 모드로 보기</button>
+                <button onclick="logout()" style="width: auto; padding: 5px 10px; font-size: 12px; background: var(--danger); margin:0;">로그아웃</button>
+            </div>
+            <div id="welcomeMsg" style="text-align: center; font-weight: bold; font-size: 18px;"></div>
+            <hr>
+            <div class="date-display" id="todayDate"></div>
+            
+            <div class="progress-container"><div id="progress-bar"></div></div>
+            
+            <h3>오늘의 급식 출발 순서</h3>
+            <div id="status-list"></div>
+
+            <div class="btn-group">
+                <button id="arriveBtn" onclick="setArrival(true)" style="flex: 2; height: 60px; font-size: 18px;">지금 출발</button>
+                <button id="cancelBtn" onclick="setArrival(false)" style="flex: 1; height: 60px; font-size: 15px; background: var(--danger); display: none;">취소</button>
+            </div>
+            <div id="reset-msg" style="text-align:center; color: var(--danger); font-size: 12px; margin-top: 10px; display:none;">모든 반이 출발하여 곧 초기화됩니다...</div>
+        </div>
+    </div>
+
+    <script>
+        // 파이어베이스 설정 (도현님의 정보)
+        const firebaseConfig = {
+            apiKey: "AIzaSyCU9uGOlHn9F2BSgKEaEaZ8VSeXseHj6B0",
+            authDomain: "daeshin-alarm.firebaseapp.com",
+            projectId: "daeshin-alarm",
+            storageBucket: "daeshin-alarm.firebasestorage.app",
+            messagingSenderId: "572982422537",
+            appId: "1:572982422537:web:2a9f65b354ede993051cd8",
+            databaseURL: "https://daeshin-alarm-default-rtdb.firebaseio.com"
+        };
+        firebase.initializeApp(firebaseConfig);
+        const auth = firebase.auth();
+        const db = firebase.database();
+
+        let userData = null;
+        const getTodayStr = () => new Date().toISOString().split('T')[0];
+
+        // 가로/세로 모드 전환
+        function toggleLayout() {
+            const isWide = document.body.classList.toggle('wide-mode');
+            document.getElementById('toggleViewBtn').innerText = isWide ? "세로 모드로 보기" : "가로 모드로 보기";
+        }
+
+        // 로그인 & 회원가입
+        function handleAuth(type) {
+            const id = document.getElementById('username').value;
+            const pw = document.getElementById('password').value;
+            const uClass = document.getElementById('userClass').value;
+            const email = id + "@daeshin.com";
+            if(!id || !pw) return alert("학번과 비밀번호를 입력하세요.");
+            if(type === 'signup') {
+                if(!uClass) return alert("반을 선택해주세요.");
+                auth.createUserWithEmailAndPassword(email, pw).then(res => {
+                    db.ref('users/' + res.user.uid).set({ class: uClass });
+                    alert("가입 성공.");
+                }).catch(e => alert(e.message));
+            } else {
+                auth.signInWithEmailAndPassword(email, pw).catch(e => alert("로그인 실패"));
+            }
+        }
+
+        auth.onAuthStateChanged(user => {
+            if(user) {
+                db.ref('users/' + user.uid).once('value').then(snap => {
+                    userData = snap.val();
+                    checkAndResetDate();
+                });
+            } else {
+                document.getElementById('auth-section').classList.remove('hidden');
+                document.getElementById('main-app').classList.add('hidden');
+            }
+        });
+
+        // 매일 자정 자동 초기화 확인
+        function checkAndResetDate() {
+            const today = getTodayStr();
+            db.ref('last_date').once('value').then(snap => {
+                if (snap.val() !== today) {
+                    db.ref('lunch_status').set(null);
+                    db.ref('last_date').set(today);
+                }
+                showMain();
+            });
+        }
+
+        // 메인 화면 로드 및 실시간 데이터 감시
+        function showMain() {
+            document.getElementById('auth-section').classList.add('hidden');
+            document.getElementById('main-app').classList.remove('hidden');
+            document.getElementById('welcomeMsg').innerHTML = `${userData.class}반 학생`;
+            document.getElementById('todayDate').innerText = new Date().toLocaleDateString('ko-KR', {year: 'numeric', month: 'long', day: 'numeric', weekday: 'long'});
+            
+            db.ref('lunch_status').on('value', snap => {
+                const data = snap.val() || {};
+                const dateDay = new Date().getDate();
+                
+                // 날짜 규칙: 끝자리가 시작 반 (0이면 10반)
+                let startClass = dateDay % 10;
+                if (startClass === 0) startClass = 10;
+                
+                let classOrder = [];
+                for(let i = startClass; i <= 10; i++) classOrder.push(i);
+                for(let i = 1; i < startClass; i++) classOrder.push(i);
+
+                let html = '';
+                let departedCount = 0;
+
+                classOrder.forEach(num => {
+                    const departed = data[num] || false;
+                    if(departed) departedCount++;
+                    const isMyClass = num == userData.class;
+                    
+                    html += `<div class="class-item ${isMyClass ? 'my-class' : ''} ${departed ? 'departed-item' : ''}">
+                                <span>${num}반</span>
+                                <span class="${departed ? 'departed-text' : ''}">${departed ? '출발 완료' : '대기 중'}</span>
+                             </div>`;
+                });
+                document.getElementById('status-list').innerHTML = html;
+                
+                // 상단 진행 바 업데이트
+                document.getElementById('progress-bar').style.width = (departedCount * 10) + "%";
+
+                // 모든 반 출발 시 3초 후 초기화 로직
+                if (departedCount === 10) {
+                    document.getElementById('reset-msg').style.display = 'block';
+                    setTimeout(() => {
+                        db.ref('lunch_status').set(null);
+                        document.getElementById('reset-msg').style.display = 'none';
+                    }, 3000); 
+                }
+
+                // 버튼 상태 업데이트 (내 반 기준)
+                const myDeparted = data[userData.class];
+                const arriveBtn = document.getElementById('arriveBtn');
+                const cancelBtn = document.getElementById('cancelBtn');
+                if (myDeparted) {
+                    arriveBtn.style.background = "#ccc";
+                    arriveBtn.innerText = "출발 완료";
+                    arriveBtn.disabled = true;
+                    cancelBtn.style.display = "block";
+                } else {
+                    arriveBtn.style.background = "#0066ff";
+                    arriveBtn.innerText = "지금 출발";
+                    arriveBtn.disabled = false;
+                    cancelBtn.style.display = "none";
+                }
+            });
+        }
+
+        // 출발/취소 버튼 함수
+        function setArrival(status) {
+            db.ref('lunch_status/' + userData.class).set(status);
+        }
+
+        function logout() { auth.signOut(); location.reload(); }
+    </script>
+</body>
+</html>
